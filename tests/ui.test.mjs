@@ -1208,3 +1208,95 @@ describe('data proxy setting', async () => {
     setCustomProxy(null);
   });
 });
+
+// ===== Restore watchlists from the secret gist (persistence across local wipes) =====
+describe('restore from GitHub gist', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { GIST_DESCRIPTION } = await import('../js/sync.js');
+  const fxr = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
+  const GID = 'GID777';
+  const usWatchlist = { version: 3, activeName: 'Growth', lists: [
+    { name: 'Growth', items: [{ symbol: 'AAPL' }, { symbol: 'NVDA' }], schedule: { mode: 'default' } },
+  ] };
+  const usMailing = { Growth: ['me@x.com'] };
+  function gistBody() {
+    return { id: GID, description: GIST_DESCRIPTION, files: {
+      'watchlist.us.json': { content: JSON.stringify(usWatchlist) },
+      'mailing.us.json': { content: JSON.stringify(usMailing) },
+    } };
+  }
+  async function bootR({ withToken = true, withGistId = true } = {}) {
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const dom = new JSDOM(html, { url: 'https://example.test/', pretendToBeVisual: true });
+    if (withToken) dom.window.localStorage.setItem('minervini_gh_token', 'ghp_x');
+    if (withGistId) dom.window.localStorage.setItem('minervini_sync', JSON.stringify({ gistId: GID }));
+    const fetchImpl = async (url, opts = {}) => {
+      const u = String(url);
+      if (u === 'https://api.github.com/gists?per_page=100') return { ok: true, status: 200, json: async () => [gistBody()] };
+      if (u.startsWith('https://api.github.com/gists/')) return { ok: true, status: 200, json: async () => gistBody() };
+      if (u.startsWith('https://api.github.com/gists')) return { ok: true, status: 200, json: async () => ({ id: GID }) }; // POST/PATCH
+      let body; if (u.includes('%5EGSPC')) body = fxr('chart_GSPC.json'); else if (u.includes('fundamentals-timeseries')) body = fxr('fundamentals_AAPL.json'); else body = fxr('chart_AAPL.json');
+      return { ok: true, status: 200, json: async () => body };
+    };
+    const { initApp } = await import('../js/app.js');
+    const app = initApp({ document: dom.window.document, storage: dom.window.localStorage, fetchImpl, notify: () => {}, autoRefreshMs: 0, syncDebounceMs: 0 });
+    return { dom, app };
+  }
+
+  test('index.html exposes a Restore button', () => {
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    assert.ok(html.includes('id="restore-sync-btn"'), 'missing #restore-sync-btn');
+  });
+
+  test('restoreFromGist rebuilds the US collection (items + subscribers + schedule) into localStorage', async () => {
+    const { dom, app } = await bootR();
+    const r = await app.restoreFromGist();
+    assert.ok(r.restored >= 1, JSON.stringify(r));
+    const col = JSON.parse(dom.window.localStorage.getItem('minervini_watchlists_US'));
+    assert.equal(col.activeName, 'Growth');
+    assert.deepEqual(col.lists[0].items.map((i) => i.symbol), ['AAPL', 'NVDA']);
+    assert.deepEqual(col.lists[0].subscribers, ['me@x.com']);
+    assert.deepEqual(col.lists[0].schedule, { mode: 'default' });
+  });
+
+  test('restoreFromGist discovers the gist id by token when none is stored', async () => {
+    const { dom, app } = await bootR({ withToken: true, withGistId: false });
+    const r = await app.restoreFromGist();
+    assert.ok(r.restored >= 1, JSON.stringify(r));
+    assert.equal(JSON.parse(dom.window.localStorage.getItem('minervini_sync')).gistId, GID);
+  });
+
+  test('restoreFromGist without a token reports no-token and writes nothing', async () => {
+    const { dom, app } = await bootR({ withToken: false, withGistId: false });
+    const r = await app.restoreFromGist({ silent: true });
+    assert.equal(r.error, 'no-token');
+    assert.equal(dom.window.localStorage.getItem('minervini_watchlists_US'), null);
+  });
+
+  test('hasAnyLocalData is false on a fresh store, true once a list has items', async () => {
+    const { app } = await bootR({ withToken: false, withGistId: false });
+    assert.equal(app.hasAnyLocalData(), false);
+    app.setWatchlist([{ symbol: 'AAPL' }]);
+    assert.equal(app.hasAnyLocalData(), true);
+  });
+
+  test('auto-restore: pasting a token when local is empty pulls the gist (no manual click)', async () => {
+    const { dom, app } = await bootR({ withToken: false, withGistId: true });
+    assert.equal(app.hasAnyLocalData(), false);
+    dom.window.document.getElementById('gh-token').value = 'ghp_fresh';
+    dom.window.document.getElementById('save-gh-token-btn').dispatchEvent(new dom.window.Event('click'));
+    await new Promise((r) => dom.window.setTimeout(r, 15));
+    const col = JSON.parse(dom.window.localStorage.getItem('minervini_watchlists_US'));
+    assert.ok(col && col.lists[0].items.length === 2, 'expected auto-restore to populate the US list');
+  });
+
+  test('does NOT auto-restore (overwrite) when local already has data', async () => {
+    const { dom, app } = await bootR({ withToken: false, withGistId: true });
+    app.setWatchlist([{ symbol: 'TSLA' }]); // local data present (list name Default)
+    dom.window.document.getElementById('gh-token').value = 'ghp_fresh';
+    dom.window.document.getElementById('save-gh-token-btn').dispatchEvent(new dom.window.Event('click'));
+    await new Promise((r) => dom.window.setTimeout(r, 15));
+    const col = JSON.parse(dom.window.localStorage.getItem('minervini_watchlists_US'));
+    assert.ok(col.lists.some((l) => l.items.some((i) => i.symbol === 'TSLA')), 'local TSLA must be preserved');
+  });
+});

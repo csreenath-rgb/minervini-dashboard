@@ -132,3 +132,68 @@ describe('email-job source preference (gist first, committed/env as backup)', ()
     assert.deepEqual(selectMailingSource(undefined, { Default: ['e@x.com'] }), { Default: ['e@x.com'] });
   });
 });
+
+// ===== Restore-from-gist helpers (persistence across local wipes) — TDD =====
+import { findSyncGist, mergeGistToCollection, listGists, discoverGistId, GIST_DESCRIPTION } from '../js/sync.js';
+
+describe('findSyncGist', () => {
+  test('matches our gist by description', () => {
+    const gists = [{ id: 'x', description: 'other', files: {} }, { id: 'ours', description: GIST_DESCRIPTION, files: {} }];
+    assert.equal(findSyncGist(gists), 'ours');
+  });
+  test('matches by our known filenames when description differs', () => {
+    const gists = [{ id: 'nope', description: 'random', files: { 'a.txt': {} } },
+                   { id: 'byfile', description: 'edited', files: { 'watchlist.us.json': {}, 'mailing.us.json': {} } }];
+    assert.equal(findSyncGist(gists), 'byfile');
+  });
+  test('returns null when no gist matches / bad input', () => {
+    assert.equal(findSyncGist([{ id: 'z', description: 'x', files: { 'readme.md': {} } }]), null);
+    assert.equal(findSyncGist(null), null);
+  });
+});
+
+describe('mergeGistToCollection', () => {
+  test('merges public watchlist (items+schedule) with mailing subscribers into a full collection', () => {
+    const wl = { version: 3, activeName: 'Growth', lists: [
+      { name: 'Growth', items: [{ symbol: 'AAPL' }, { symbol: 'MSFT', entryPrice: 100 }], schedule: { mode: 'default' } },
+      { name: 'Income', items: [{ symbol: 'SCHD' }] },
+    ] };
+    const mail = { Growth: ['me@x.com', 'you@x.com'] };
+    const col = mergeGistToCollection(wl, mail);
+    assert.equal(col.activeName, 'Growth');
+    assert.equal(col.lists.length, 2);
+    assert.deepEqual(col.lists[0].subscribers, ['me@x.com', 'you@x.com']);
+    assert.deepEqual(col.lists[0].items.map((i) => i.symbol), ['AAPL', 'MSFT']);
+    assert.deepEqual(col.lists[0].schedule, { mode: 'default' });
+    assert.deepEqual(col.lists[1].subscribers, []); // no mailing entry -> empty
+  });
+  test('returns null for a non-collection input', () => {
+    assert.equal(mergeGistToCollection(null, {}), null);
+    assert.equal(mergeGistToCollection({ nope: 1 }, {}), null);
+  });
+});
+
+describe('listGists / discoverGistId', () => {
+  test('listGists GETs the authenticated gists endpoint with the token', async () => {
+    let seen = null;
+    const fetchImpl = async (url, opts) => { seen = { url, opts }; return { ok: true, status: 200, json: async () => [{ id: 'g1' }] }; };
+    const out = await listGists('tok', { fetchImpl });
+    assert.match(seen.url, /api\.github\.com\/gists/);
+    assert.match(seen.opts.headers.Authorization, /tok/);
+    assert.deepEqual(out, [{ id: 'g1' }]);
+  });
+  test('discoverGistId finds our gist id from the list', async () => {
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => [
+      { id: 'a', description: 'x', files: {} },
+      { id: 'ours', description: GIST_DESCRIPTION, files: {} },
+    ] });
+    assert.equal(await discoverGistId('tok', { fetchImpl }), 'ours');
+  });
+  test('discoverGistId returns null when none found', async () => {
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => [] });
+    assert.equal(await discoverGistId('tok', { fetchImpl }), null);
+  });
+  test('listGists requires a token', async () => {
+    await assert.rejects(() => listGists('', { fetchImpl: async () => ({}) }), /token/i);
+  });
+});
