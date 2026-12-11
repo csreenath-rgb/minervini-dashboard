@@ -1168,3 +1168,43 @@ describe('market toggle clears the dashboard', async () => {
     assert.match(doc.getElementById('report-title').textContent, /AAPL/);
   });
 });
+
+// ===== Data proxy (advanced) setting =====
+describe('data proxy setting', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { getCustomProxy } = await import('../js/data.js');
+  async function bootP() {
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const dom = new JSDOM(html, { url: 'https://example.test/', pretendToBeVisual: true });
+    const { initApp } = await import('../js/app.js');
+    const app = initApp({ document: dom.window.document, storage: dom.window.localStorage, fetchImpl: async () => ({ ok: true, json: async () => ({}) }), notify: () => {}, autoRefreshMs: 0 });
+    return { dom, app };
+  }
+  test('index.html exposes the proxy controls', () => {
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    for (const id of ['data-proxy', 'save-proxy-btn', 'clear-proxy-btn', 'proxy-status']) {
+      assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+    }
+  });
+  test('saving a proxy persists it and activates it in the data layer; clearing restores defaults', async () => {
+    const { app } = await bootP();
+    app.saveDataProxy('https://w.dev/?url={url}');
+    assert.equal(app.getDataProxy(), 'https://w.dev/?url={url}');
+    assert.equal(getCustomProxy(), 'https://w.dev/?url={url}');
+    app.saveDataProxy('');
+    assert.equal(app.getDataProxy(), '');
+    assert.equal(getCustomProxy(), null);
+  });
+  test('a saved proxy is applied automatically on app start', async () => {
+    const { JSDOM } = await import('jsdom');
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const dom = new JSDOM(html, { url: 'https://example.test/', pretendToBeVisual: true });
+    dom.window.localStorage.setItem('minervini_proxy', 'https://mine.dev/?url={url}');
+    const { initApp } = await import('../js/app.js');
+    initApp({ document: dom.window.document, storage: dom.window.localStorage, fetchImpl: async () => ({ ok: true, json: async () => ({}) }), notify: () => {}, autoRefreshMs: 0 });
+    assert.equal(getCustomProxy(), 'https://mine.dev/?url={url}');
+    // cleanup global
+    const { setCustomProxy } = await import('../js/data.js');
+    setCustomProxy(null);
+  });
+});

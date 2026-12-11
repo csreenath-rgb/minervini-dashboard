@@ -820,3 +820,39 @@ describe('check_alerts.resolveMarketSources (gist first, committed/env backup)',
     assert.equal(watchlist, null); // no IN gist file, no committed -> null (skipped by caller)
   });
 });
+
+// ===== Proxy resilience: working proxy + user-configurable custom proxy (TDD) =====
+import { buildProxyUrl, setCustomProxy } from '../js/data.js';
+
+describe('proxy configuration & custom proxy', () => {
+  test('a currently-working proxy (allorigins.hexlet.app) is first in the list', () => {
+    assert.match(PROXIES[0]('https://x.test/a'), /allorigins\.hexlet\.app\/raw\?url=/);
+  });
+  test('buildProxyUrl supports a {url} template and a bare-append base', () => {
+    const t = 'https://x.test/a';
+    assert.equal(buildProxyUrl('https://w.dev/?url={url}', t), 'https://w.dev/?url=' + encodeURIComponent(t));
+    assert.equal(buildProxyUrl('https://w.dev/?url=', t), 'https://w.dev/?url=' + encodeURIComponent(t));
+  });
+  test('an explicit customProxy is tried before the built-in proxies', async () => {
+    const calls = [];
+    const f = async (url) => { calls.push(url); return url.startsWith('https://w.dev/') ? { ok: true, status: 200, json: async () => ({ chart: { result: [1] } }) } : { ok: false, status: 500, json: async () => ({}) }; };
+    const out = await fetchJsonWithFallback('https://target.test/d', { fetchImpl: f, customProxy: 'https://w.dev/?url={url}' });
+    assert.deepEqual(out, { chart: { result: [1] } });
+    // call 0 = direct (fails), call 1 = custom proxy (succeeds), built-ins never reached
+    assert.equal(calls[1], 'https://w.dev/?url=' + encodeURIComponent('https://target.test/d'));
+    assert.ok(!calls.some((c) => c.includes('hexlet')));
+  });
+  test('setCustomProxy makes fetchJsonWithFallback use it globally, and clearing restores defaults', async () => {
+    setCustomProxy('https://w.dev/?url={url}');
+    const calls = [];
+    const f = async (url) => { calls.push(url); return url.startsWith('https://w.dev/') ? { ok: true, status: 200, json: async () => ({ ok: 1 }) } : { ok: false, status: 500, json: async () => ({}) }; };
+    await fetchJsonWithFallback('https://t.test/x', { fetchImpl: f });
+    assert.ok(calls.some((c) => c.startsWith('https://w.dev/')));
+    setCustomProxy(null); // restore so other tests are unaffected
+    const calls2 = [];
+    const f2 = async (url) => { calls2.push(url); return { ok: true, status: 200, json: async () => ({ ok: 1 }) }; };
+    await fetchJsonWithFallback('https://t.test/y', { fetchImpl: f2 });
+    assert.equal(calls2[0], 'https://t.test/y'); // direct first, no custom proxy injected
+    assert.ok(!calls2.some((c) => c.startsWith('https://w.dev/')));
+  });
+});
