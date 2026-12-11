@@ -95,6 +95,55 @@ export async function readGistFiles(gistId, { fetchImpl, token } = {}) {
   return parseGistFiles(await res.json());
 }
 
+// ---------- restore from gist (persistence across local wipes) ----------
+
+/** Find our sync gist in a list from GET /gists: by description, else by our filenames. */
+export function findSyncGist(gists) {
+  if (!Array.isArray(gists)) return null;
+  const known = new Set(Object.values(GIST_FILE));
+  for (const g of gists) {
+    if (!g) continue;
+    if (g.description === GIST_DESCRIPTION) return g.id;
+    const names = g.files ? Object.keys(g.files) : [];
+    if (names.some((n) => known.has(n))) return g.id;
+  }
+  return null;
+}
+
+/** List the authenticated user's gists (needs a gist-scope token). */
+export async function listGists(token, { fetchImpl } = {}) {
+  if (!token) throw new Error('A GitHub token (gist scope) is required to list gists.');
+  const f = fetchImpl || fetch;
+  const res = await f('https://api.github.com/gists?per_page=100', { headers: ghHeaders(token) });
+  if (!res.ok) throw new Error(`GitHub API ${res.status} listing gists`);
+  return res.json();
+}
+
+/** Discover our sync gist's id from the user's gists, or null if not found. */
+export async function discoverGistId(token, { fetchImpl } = {}) {
+  return findSyncGist(await listGists(token, { fetchImpl }));
+}
+
+/**
+ * Rebuild a full localStorage collection from a gist's public watchlist file
+ * (items + schedule) and its mailing file (subscribers). Returns null if the
+ * watchlist file isn't a valid collection.
+ */
+export function mergeGistToCollection(watchlistParsed, mailingParsed) {
+  if (!watchlistParsed || !Array.isArray(watchlistParsed.lists)) return null;
+  const mail = (mailingParsed && typeof mailingParsed === 'object' && !Array.isArray(mailingParsed)) ? mailingParsed : {};
+  return {
+    version: 3,
+    activeName: watchlistParsed.activeName || (watchlistParsed.lists[0] && watchlistParsed.lists[0].name) || 'Default',
+    lists: watchlistParsed.lists.map((l) => ({
+      name: l.name,
+      items: Array.isArray(l.items) ? l.items : [],
+      subscribers: Array.isArray(mail[l.name]) ? [...mail[l.name]] : [],
+      ...(l.schedule ? { schedule: l.schedule } : {}),
+    })),
+  };
+}
+
 // ---------- email-job source preference (gist first, committed/env backup) ----------
 
 /** Prefer the gist watchlist when it is a valid collection (lists array); else committed. */

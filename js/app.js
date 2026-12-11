@@ -7,7 +7,7 @@ import { analyzeTicker } from './engine.js';
 import { fetchTickerBundle, fetchProviderFundamentals, fetchMfSearch, fetchMfHistory, fetchSymbolSearch, setCustomProxy } from './data.js';
 import { mfReturns, mfSummary } from './mf.js';
 import { BROWSER_OK } from './providers.js';
-import { buildGistFiles, publishGist } from './sync.js';
+import { buildGistFiles, publishGist, readGistFiles, discoverGistId, mergeGistToCollection, GIST_FILE } from './sync.js';
 import {
   addToWatchlist, removeFromWatchlist, deriveAlerts, alertKey,
   filterNewAlerts, verdictBadge,
@@ -112,6 +112,44 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
   }
   function saveSyncStore(s) { storage.setItem(SYNC_KEY, JSON.stringify(s)); renderSyncStatus(); }
   function setSyncGistId(id) { const s = getSyncStore(); s.gistId = id || null; saveSyncStore(s); }
+  // Is there any real watchlist/subscriber data in this browser (vs a fresh/wiped store)?
+  function hasAnyLocalData() {
+    for (const mk of ['US', 'IN']) {
+      const col = readCollectionForMarket(mk);
+      if (col.lists.some((l) => (l.items && l.items.length) || (l.subscribers && l.subscribers.length))) return true;
+      if (col.lists.length > 1) return true;
+      if (col.activeName && col.activeName !== 'Default') return true;
+    }
+    return false;
+  }
+  // Pull watchlists + subscribers back from the secret gist into localStorage.
+  // Used to recover after a browser cache/history ("site data") cleanup.
+  async function restoreFromGist({ silent = false } = {}) {
+    const token = getGhToken();
+    if (!token) { if (!silent) showError('Paste your gist token in the Auto-sync panel first, then Restore.'); return { error: 'no-token' }; }
+    try {
+      let gistId = getSyncStore().gistId;
+      if (!gistId) { gistId = await discoverGistId(token, { fetchImpl }); if (gistId) setSyncGistId(gistId); }
+      if (!gistId) { if (!silent) showError('No sync gist found for this token (nothing to restore yet).'); return { error: 'not-found' }; }
+      const files = await readGistFiles(gistId, { token, fetchImpl });
+      const map = { US: [GIST_FILE.watchlistUS, GIST_FILE.mailingUS], IN: [GIST_FILE.watchlistIN, GIST_FILE.mailingIN] };
+      let restored = 0;
+      for (const mk of ['US', 'IN']) {
+        const [wlName, mlName] = map[mk];
+        const col = mergeGistToCollection(files[wlName], files[mlName]);
+        if (col) { storage.setItem(`${COLLECTION_KEY}_${mk}`, JSON.stringify(col)); restored += col.lists.length; }
+      }
+      if (restored === 0) { if (!silent) showError('The sync gist had no watchlists to restore.'); return { error: 'empty' }; }
+      renderAll(getCollection());
+      if (autoSchedule) scheduleAllLists();
+      showToast(`✓ Restored ${restored} watchlist${restored > 1 ? 's' : ''} from GitHub`);
+      return { restored };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!silent) showError(`Restore from GitHub failed: ${msg}`);
+      return { error: msg };
+    }
+  }
   function readCollectionForMarket(market) {
     const key = `${COLLECTION_KEY}_${market}`;
     let pn = null; try { pn = JSON.parse(storage.getItem(key)); } catch { pn = null; }
@@ -782,7 +820,14 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
   if (marketTg) for (const b of marketTg.querySelectorAll('[data-market]')) b.addEventListener('click', () => setMarket(b.getAttribute('data-market')));
   on('save-proxy-btn', () => { saveDataProxy($('data-proxy') && $('data-proxy').value); showToast(getDataProxy() ? 'Data proxy saved' : 'Using default proxies'); });
   on('clear-proxy-btn', () => { const inp = $('data-proxy'); if (inp) inp.value = ''; saveDataProxy(''); showToast('Using default proxies'); });
-  on('save-gh-token-btn', () => { saveGhToken($('gh-token') && $('gh-token').value); showToast(getGhToken() ? 'GitHub token saved' : 'Token cleared'); publishSync(); });
+  on('save-gh-token-btn', async () => {
+    const hadData = hasAnyLocalData();
+    saveGhToken($('gh-token') && $('gh-token').value);
+    showToast(getGhToken() ? 'GitHub token saved' : 'Token cleared');
+    if (getGhToken() && !hadData) { await restoreFromGist({ silent: true }); } // recover after a wipe
+    publishSync();
+  });
+  on('restore-sync-btn', () => { restoreFromGist(); });
   on('sync-now-btn', () => { publishSync(); });
   on('save-schedule-btn', () => {
     const mode = ($('schedule-mode') && $('schedule-mode').value) || 'default';
@@ -814,6 +859,7 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
   applyDataProxy();
   renderProxyStatus();
   renderSyncStatus();
+  if (getGhToken() && !hasAnyLocalData()) { restoreFromGist({ silent: true }); } // recover watchlists after a cache/history wipe
   if (autoSchedule) {
     for (const l of getCollection().lists) checkOneList(l.name); // check every list once on open
     scheduleAllLists();                                          // then each on its own cadence
@@ -909,6 +955,7 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
     checkOneList, setScheduleOnActive, getFundamentalsConfig, setFundamentalsConfig, testFundamentals, resolveBrowserConfig,
     getMarket, setMarket, mfSearch, mfSelect, searchTickers,
     publishSync, getSyncStore, saveGhToken, getGhToken, setSyncGistId,
+    restoreFromGist, hasAnyLocalData,
     saveDataProxy, getDataProxy,
   };
   return api;
