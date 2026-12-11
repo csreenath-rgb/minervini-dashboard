@@ -4,7 +4,7 @@
  * full flow is testable headlessly; in a real browser it auto-initializes.
  */
 import { analyzeTicker } from './engine.js';
-import { fetchTickerBundle, fetchProviderFundamentals, fetchMfSearch, fetchMfHistory, fetchSymbolSearch } from './data.js';
+import { fetchTickerBundle, fetchProviderFundamentals, fetchMfSearch, fetchMfHistory, fetchSymbolSearch, setCustomProxy } from './data.js';
 import { mfReturns, mfSummary } from './mf.js';
 import { BROWSER_OK } from './providers.js';
 import { buildGistFiles, publishGist } from './sync.js';
@@ -24,6 +24,7 @@ const COLLECTION_KEY = 'minervini_watchlists';      // v3 named-collection key
 const FUND_KEY = 'minervini_fundamentals';          // { provider, key } for fundamentals
 const MARKET_KEY = 'minervini_market';              // 'US' | 'IN'
 const GH_TOKEN_KEY = 'minervini_gh_token';          // classic token, gist scope only (browser-held)
+const PROXY_KEY = 'minervini_proxy';                 // optional user CORS proxy template
 const SYNC_KEY = 'minervini_sync';                  // { gistId, lastPushedAt, lastError }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -85,6 +86,21 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
   // the server-side email job can read what you last saved (committed files = backup).
   // The token (classic, "gist" scope only) lives only in this browser's localStorage.
   function getGhToken() { return (storage.getItem(GH_TOKEN_KEY) || '').trim(); }
+  // ---------- data proxy (advanced) ----------
+  function getDataProxy() { return (storage.getItem(PROXY_KEY) || '').trim(); }
+  function applyDataProxy() { setCustomProxy(getDataProxy() || null); }
+  function saveDataProxy(t) {
+    const v = (t || '').trim();
+    if (v) storage.setItem(PROXY_KEY, v); else storage.removeItem(PROXY_KEY);
+    applyDataProxy();
+    renderProxyStatus();
+  }
+  function renderProxyStatus() {
+    const el = $('proxy-status'); if (!el) return;
+    const v = getDataProxy();
+    el.textContent = v ? `Using your proxy: ${v}` : 'Using the built-in proxy list (default).';
+    const inp = $('data-proxy'); if (inp && v && !inp.value) inp.value = v;
+  }
   function saveGhToken(t) {
     const v = (t || '').trim();
     if (v) storage.setItem(GH_TOKEN_KEY, v); else storage.removeItem(GH_TOKEN_KEY);
@@ -764,6 +780,8 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
   if (mfSearchEl) mfSearchEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') mfSearch(); });
   const marketTg = $('market-toggle');
   if (marketTg) for (const b of marketTg.querySelectorAll('[data-market]')) b.addEventListener('click', () => setMarket(b.getAttribute('data-market')));
+  on('save-proxy-btn', () => { saveDataProxy($('data-proxy') && $('data-proxy').value); showToast(getDataProxy() ? 'Data proxy saved' : 'Using default proxies'); });
+  on('clear-proxy-btn', () => { const inp = $('data-proxy'); if (inp) inp.value = ''; saveDataProxy(''); showToast('Using default proxies'); });
   on('save-gh-token-btn', () => { saveGhToken($('gh-token') && $('gh-token').value); showToast(getGhToken() ? 'GitHub token saved' : 'Token cleared'); publishSync(); });
   on('sync-now-btn', () => { publishSync(); });
   on('save-schedule-btn', () => {
@@ -793,6 +811,8 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
   renderAll(getCollection());
   renderFundamentalsConfig();
   updateMarketLabels();
+  applyDataProxy();
+  renderProxyStatus();
   renderSyncStatus();
   if (autoSchedule) {
     for (const l of getCollection().lists) checkOneList(l.name); // check every list once on open
@@ -889,6 +909,7 @@ export function initApp({ document: doc, storage, fetchImpl, notify, autoRefresh
     checkOneList, setScheduleOnActive, getFundamentalsConfig, setFundamentalsConfig, testFundamentals, resolveBrowserConfig,
     getMarket, setMarket, mfSearch, mfSelect, searchTickers,
     publishSync, getSyncStore, saveGhToken, getGhToken, setSyncGistId,
+    saveDataProxy, getDataProxy,
   };
   return api;
 }

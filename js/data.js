@@ -15,10 +15,30 @@ export const BENCHMARK = '^GSPC';
 
 /** Ordered CORS proxy wrappers. Each takes a target URL and returns a proxied URL. */
 export const PROXIES = [
-  (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
+  // allorigins.hexlet.app is a self-hosted AllOrigins instance that currently works
+  // from the browser with CORS. The others are kept as fallbacks (and may recover).
+  // NOTE: corsproxy.io / cors.lol etc. were removed in Dec 2026 — they now require a
+  // paid API key (HTTP 401). If all of these fail, set your own proxy (e.g. a free
+  // Cloudflare Worker) in the dashboard's "Data proxy (advanced)" setting.
+  (url) => `https://allorigins.hexlet.app/raw?url=${encodeURIComponent(url)}`,
   (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
   (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
 ];
+
+// ---- user-configurable custom proxy (tried before the built-in list) ----
+// A template may contain "{url}" (replaced with the URL-encoded target) or be a
+// bare base to which the URL-encoded target is appended. Lets users point at their
+// own reliable proxy (e.g. a Cloudflare Worker) without waiting for a code change.
+let _customProxy = null;
+export function setCustomProxy(template) {
+  _customProxy = (template && String(template).trim()) || null;
+}
+export function getCustomProxy() { return _customProxy; }
+export function buildProxyUrl(template, target) {
+  return template.includes('{url}')
+    ? template.replace('{url}', encodeURIComponent(target))
+    : template + encodeURIComponent(target);
+}
 
 /**
  * @param {string} symbol
@@ -51,9 +71,11 @@ export function fundamentalsUrl(symbol) {
  * @param {{fetchImpl?: typeof fetch}} opts
  * @returns {Promise<unknown>}
  */
-export async function fetchJsonWithFallback(url, { fetchImpl } = {}) {
+export async function fetchJsonWithFallback(url, { fetchImpl, customProxy } = {}) {
   const f = fetchImpl || fetch;
-  const routes = [url, ...PROXIES.map((p) => p(url))];
+  const custom = customProxy !== undefined ? customProxy : _customProxy;
+  const customRoute = custom ? [buildProxyUrl(custom, url)] : [];
+  const routes = [url, ...customRoute, ...PROXIES.map((p) => p(url))];
   const errors = [];
   for (const route of routes) {
     try {
